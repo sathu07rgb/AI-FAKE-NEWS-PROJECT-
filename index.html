@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Fake Review Detector</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Syne:wght@700;800&family=Outfit:wght@400;500;600&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet" />
+  <script src="https://unpkg.com/react@18.2.0/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone@7.23.6/babel.min.js"></script>
+  <style>
+    *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+    html,body{height:100%}
+    @keyframes spin{to{transform:rotate(360deg)}}
+    @keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}
+    @keyframes fadeUp{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:translateY(0)}}
+    textarea:focus{outline:none}
+    ::-webkit-scrollbar{width:4px}
+    ::-webkit-scrollbar-thumb{background:rgba(255,255,255,.12);border-radius:99px}
+  </style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel" data-presets="react">
+
+/* ── Analysis Engine (pure JS) ───────────────── */
+var STOPWORDS = ["i","me","my","we","our","you","your","he","she","it","they",
+  "this","that","am","is","are","was","were","be","been","have","has","had",
+  "do","does","did","a","an","the","and","but","if","or","as","of","at","by",
+  "for","with","in","on","to","from","so","not","no","very","just","will",
+  "can","all","too","also","its"];
+
+var POSITIVE_WORDS = ["amazing","incredible","fantastic","unbelievable","outstanding",
+  "excellent","superb","phenomenal","extraordinary","spectacular","mindblowing",
+  "revolutionary","perfect","flawless","greatest","best","awesome","wonderful",
+  "terrific","brilliant","magnificent","exceptional","stunning","fabulous","love"];
+
+var SPECIFIC_WORDS = ["battery","screen","size","weight","price","cost","hour","day",
+  "week","month","year","inch","cm","kg","minutes","color","quality","material",
+  "delivery","shipping","package","model","install","manual","warranty","app",
+  "charge","cable","setup","bluetooth","wifi","sound","volume","display","camera",
+  "speed","temperature","button"];
+
+function isStopword(w) { return STOPWORDS.indexOf(w) !== -1; }
+function isPositive(w) { return POSITIVE_WORDS.indexOf(w) !== -1; }
+function isSpecific(w) { return SPECIFIC_WORDS.indexOf(w) !== -1; }
+
+function analyzeReview(text) {
+  var words   = text.toLowerCase().replace(/[^a-z0-9\s]/g," ").split(/\s+/).filter(Boolean);
+  var cleaned = words.filter(function(w){ return w.length > 2 && !isStopword(w); });
+  var reasons = [];
+
+  // 1. Repeated words
+  var freq = {};
+  words.forEach(function(w){ if(w.length>2 && !isStopword(w)) freq[w]=(freq[w]||0)+1; });
+  var repeated = Object.keys(freq).filter(function(w){ return freq[w]>2; });
+  if(repeated.length>0) reasons.push('Repeated words detected: "' + repeated[0] + '" used ' + freq[repeated[0]] + ' times');
+
+  // 2. Too short
+  if(cleaned.length<8) reasons.push('Too little detail — very short review');
+
+  // 3. Exaggerated sentiment
+  var posHits = cleaned.filter(isPositive);
+  if(posHits.length>=2) reasons.push('Exaggerated sentiment: ' + posHits.slice(0,3).join(', '));
+
+  // 4. Lacks specifics
+  var specHits = cleaned.filter(isSpecific);
+  if(specHits.length===0) reasons.push('Generic content — no product-specific details');
+
+  // 5. Excessive caps
+  var rawWords = text.split(/\s+/);
+  var capsWords = rawWords.filter(function(w){ return w.length>2 && w===w.toUpperCase() && /[A-Z]/.test(w); });
+  if(capsWords.length>=2) reasons.push('Excessive caps: ' + capsWords.slice(0,3).join(', '));
+
+  // 6. Too many exclamation marks
+  var exclaims = (text.match(/!/g)||[]).length;
+  if(exclaims>=4) reasons.push('Too many exclamation marks (' + exclaims + ' found)');
+
+  // Score
+  var score = 0;
+  if(repeated.length>0)       score += 0.25;
+  if(cleaned.length<8)        score += 0.20;
+  if(posHits.length>=2)       score += 0.20 + Math.min(posHits.length*0.04, 0.12);
+  if(specHits.length===0)     score += 0.18;
+  if(capsWords.length>=2)     score += 0.10;
+  if(exclaims>=4)             score += 0.05 + Math.min(exclaims*0.01, 0.08);
+  score = Math.min(score, 0.97);
+
+  var prediction = score >= 0.40 ? "FAKE" : "REAL";
+  if(prediction==="REAL" && reasons.length===0)
+    reasons.push("Review appears authentic and detailed");
+
+  return { prediction: prediction, probability: parseFloat(score.toFixed(4)), reasons: reasons };
+}
+
+/* ── Tokens ───────────────────────────────────── */
+var DARK = {
+  bg:"#0d1117", bgCard:"#161b22", bgInput:"#0d1117", bgBadge:"#1a2233",
+  border:"rgba(255,255,255,0.08)", borderStrong:"rgba(255,255,255,0.15)",
+  text:"#e6edf3", textMuted:"#8b949e", textDim:"#484f58",
+  accent:"#39d98a", accentDim:"rgba(57,217,138,0.12)",
+  danger:"#f85149", dangerDim:"rgba(248,81,73,0.12)",
+  amber:"#e3b341", navBg:"rgba(13,17,23,0.9)"
+};
+var LIGHT = {
+  bg:"#f5f7fa", bgCard:"#ffffff", bgInput:"#f8fafc", bgBadge:"#f0f4f8",
+  border:"rgba(0,0,0,0.08)", borderStrong:"rgba(0,0,0,0.15)",
+  text:"#1a1f2e", textMuted:"#64748b", textDim:"#94a3b8",
+  accent:"#059669", accentDim:"rgba(5,150,105,0.08)",
+  danger:"#dc2626", dangerDim:"rgba(220,38,38,0.08)",
+  amber:"#d97706", navBg:"rgba(245,247,250,0.92)"
+};
+
+var MONO    = "'JetBrains Mono', monospace";
+var SANS    = "'Outfit', system-ui, sans-serif";
+var DISPLAY = "'Syne', system-ui, sans-serif";
+var MAX_CH  = 1000;
+
+var SAMPLES = [
+  { label:"🚩 Suspicious review",
+    text:"AMAZING product!!! Best purchase EVER!!! I bought this for my whole family and all of them absolutely love love love it!!! Will definitely buy again and again!! 5 stars 5 stars 5 stars!! This product changed my life completely!!!" },
+  { label:"✅ Genuine review",
+    text:"I've been using this for three weeks. Setup was straightforward but the manual could be clearer on the WiFi pairing step. Battery life is solid at about 4 days with moderate use. One gripe: the app crashes occasionally on iOS 17. Overall it does what it promises." },
+  { label:"🚩 Generic praise",
+    text:"Wow wow wow! This is best product ever! Amazing amazing amazing! I love this so much! Fantastic fantastic! Buy it now!" },
+  { label:"✅ Detailed feedback",
+    text:"Ordered the 256GB model in midnight black. Delivery took 2 days. Screen is 6.1 inches and very bright outdoors. Battery lasts around 18 hours with mixed use. Camera quality is noticeably better especially in low light. Price is high but fair." }
+];
+
+/* ── Sub-components ───────────────────────────── */
+function Spinner({ t }) {
+  return (
+    <div style={{display:"flex",flexDirection:"column",alignItems:"center",gap:16,padding:"32px 0"}}>
+      <div style={{position:"relative",width:52,height:52}}>
+        <div style={{position:"absolute",top:0,left:0,right:0,bottom:0,borderRadius:"50%",border:"2px solid "+t.border}} />
+        <div style={{position:"absolute",top:0,left:0,right:0,bottom:0,borderRadius:"50%",border:"2px solid transparent",borderTopColor:t.accent,animation:"spin 0.8s linear infinite"}} />
+        <div style={{position:"absolute",top:12,left:12,right:12,bottom:12,borderRadius:"50%",border:"1px solid transparent",borderTopColor:t.accentDim,animation:"spin 1.5s linear infinite reverse"}} />
+      </div>
+      <span style={{fontFamily:MONO,fontSize:11,color:t.textMuted,letterSpacing:"0.14em"}}>ANALYZING…</span>
+    </div>
+  );
+}
+
+function Bar({ value, color, t }) {
+  var ref = React.useRef(null);
+  React.useEffect(function(){
+    var id = setTimeout(function(){ if(ref.current) ref.current.style.width = (value*100)+"%"; }, 150);
+    return function(){ clearTimeout(id); };
+  }, [value]);
+  return (
+    <div style={{height:8,borderRadius:99,background:t.border,overflow:"hidden",marginTop:8}}>
+      <div ref={ref} style={{height:"100%",borderRadius:99,background:color,width:"0%",transition:"width 1.3s cubic-bezier(0.16,1,0.3,1)",boxShadow:"0 0 12px "+color+"66"}} />
+    </div>
+  );
+}
+
+function ResultCard({ result, t }) {
+  var isFake  = result.prediction === "FAKE";
+  var color   = isFake ? t.danger : t.accent;
+  var colorDim= isFake ? t.dangerDim : t.accentDim;
+  var pct     = Math.round(result.probability * 100);
+  return (
+    <div style={{background:t.bgCard,border:"1px solid "+color+"44",borderRadius:20,padding:"28px",animation:"fadeUp 0.45s cubic-bezier(0.16,1,0.3,1)",boxShadow:"0 12px 48px "+color+"12"}}>
+      
+      {/* Header */}
+      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:22,flexWrap:"wrap",gap:10}}>
+        <span style={{fontFamily:DISPLAY,fontSize:12,color:t.textMuted,letterSpacing:"0.1em",textTransform:"uppercase"}}>Analysis Result</span>
+        <div style={{display:"flex",alignItems:"center",gap:8,background:colorDim,border:"1px solid "+color+"33",borderRadius:99,padding:"7px 18px"}}>
+          <div style={{width:8,height:8,borderRadius:"50%",background:color,animation:isFake?"pulse 1.4s ease infinite":"none",boxShadow:"0 0 6px "+color}} />
+          <span style={{fontFamily:MONO,fontWeight:700,fontSize:14,color:color,letterSpacing:"0.14em"}}>{result.prediction}</span>
+        </div>
+      </div>
+
+      {/* Gauge */}
+      <div style={{marginBottom:24,padding:"18px 20px",background:colorDim,border:"1px solid "+color+"22",borderRadius:14}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",marginBottom:4}}>
+          <span style={{fontFamily:SANS,fontSize:13,color:t.textMuted}}>Confidence score</span>
+          <span style={{fontFamily:MONO,fontSize:30,fontWeight:700,color:color}}>{pct}%</span>
+        </div>
+        <Bar value={result.probability} color={color} t={t} />
+        <div style={{display:"flex",justifyContent:"space-between",marginTop:6}}>
+          <span style={{fontFamily:MONO,fontSize:10,color:t.textDim}}>0%</span>
+          <span style={{fontFamily:MONO,fontSize:10,color:t.textDim}}>100%</span>
+        </div>
+      </div>
+
+      {/* Verdict */}
+      <div style={{padding:"12px 16px",background:colorDim,border:"1px solid "+color+"33",borderRadius:12,marginBottom:22,fontFamily:SANS,fontSize:14,color:color,lineHeight:1.6}}>
+        {isFake
+          ? "This review shows strong indicators of being fake or incentivized."
+          : "This review appears authentic. Language and details are consistent with genuine experience."}
+      </div>
+
+      {/* Signals */}
+      <span style={{fontFamily:DISPLAY,fontSize:12,color:t.textMuted,letterSpacing:"0.1em",textTransform:"uppercase",display:"block",marginBottom:12}}>Detection Signals</span>
+      <div style={{display:"flex",flexDirection:"column",gap:8}}>
+        {result.reasons.map(function(r, i){
+          return (
+            <div key={i} style={{display:"flex",alignItems:"flex-start",gap:12,padding:"11px 15px",background:t.bgBadge,border:"1px solid "+t.border,borderRadius:12,animation:"fadeUp 0.4s "+(0.08+i*0.07)+"s both"}}>
+              <span style={{fontFamily:MONO,fontSize:11,color:color,flexShrink:0,marginTop:2}}>{String(i+1).padStart(2,"0")}</span>
+              <span style={{fontFamily:SANS,fontSize:14,color:t.text,lineHeight:1.55}}>{r}</span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/* ── Main App ─────────────────────────────────── */
+function App() {
+  var darkState  = React.useState(true);
+  var dark       = darkState[0];
+  var setDark    = darkState[1];
+
+  var reviewState = React.useState("");
+  var review      = reviewState[0];
+  var setReview   = reviewState[1];
+
+  var loadState  = React.useState(false);
+  var loading    = loadState[0];
+  var setLoading = loadState[1];
+
+  var resultState = React.useState(null);
+  var result      = resultState[0];
+  var setResult   = resultState[1];
+
+  var errorState = React.useState(null);
+  var error      = errorState[0];
+  var setError   = errorState[1];
+
+  var openState  = React.useState(false);
+  var sampleOpen = openState[0];
+  var setOpen    = openState[1];
+
+  var t        = dark ? DARK : LIGHT;
+  var charsLeft = MAX_CH - review.length;
+
+  function handleCheck() {
+    if(!review.trim() || loading) return;
+    setLoading(true);
+    setResult(null);
+    setError(null);
+    setTimeout(function(){
+      try {
+        setResult(analyzeReview(review.trim()));
+      } catch(e) {
+        setError("Analysis failed. Please try again.");
+      }
+      setLoading(false);
+    }, 900);
+  }
+
+  return (
+    <div style={{minHeight:"100vh",background:t.bg,color:t.text,fontFamily:SANS,position:"relative",transition:"background .3s, color .3s"}}>
+
+      <style>{"\
+        body{background:"+t.bg+";transition:background .3s}\
+        textarea::placeholder{color:"+t.textDim+"}\
+      "}</style>
+
+      {dark && <div style={{position:"fixed",top:0,left:0,right:0,bottom:0,pointerEvents:"none",zIndex:0,background:"radial-gradient(ellipse 80% 60% at 50% -20%, rgba(57,217,138,0.08) 0%, transparent 70%)"}} />}
+
+      {/* NAV */}
+      <nav style={{position:"sticky",top:0,zIndex:100,background:t.navBg,borderBottom:"1px solid "+t.border,backdropFilter:"blur(20px)",WebkitBackdropFilter:"blur(20px)",padding:"0 24px",height:62,display:"flex",alignItems:"center",justifyContent:"space-between"}}>
+        <div style={{display:"flex",alignItems:"center",gap:10}}>
+          <span style={{fontFamily:DISPLAY,fontSize:16,fontWeight:800,letterSpacing:"-0.02em",color:t.text}}>AI Fake Review Detector</span>
+        </div>
+        <div style={{display:"flex",alignItems:"center",gap:10}}>
+          <span style={{fontFamily:MONO,fontSize:10,color:t.accent,background:t.accentDim,border:"1px solid "+t.accent+"33",borderRadius:99,padding:"3px 10px",letterSpacing:"0.1em"}}>PROTOTYPE</span>
+          <button onClick={function(){ setDark(function(d){ return !d; }); }} style={{background:t.bgBadge,border:"1px solid "+t.border,borderRadius:99,padding:"6px 14px",cursor:"pointer",fontFamily:MONO,fontSize:11,color:t.textMuted,letterSpacing:"0.06em"}}>
+            {dark ? "☀ LIGHT" : "☾ DARK"}
+          </button>
+        </div>
+      </nav>
+
+      <main style={{position:"relative",zIndex:1,maxWidth:680,margin:"0 auto",padding:"52px 20px 80px"}}>
+
+        {/* HERO */}
+        <div style={{textAlign:"center",marginBottom:44,animation:"fadeUp .5s both"}}>
+
+          <h1 style={{fontFamily:DISPLAY,fontSize:"clamp(30px,5vw,44px)",fontWeight:800,lineHeight:1.12,letterSpacing:"-0.03em",color:t.text,marginBottom:14}}>
+            Spot fake reviews<br />
+            <span style={{color:t.accent}}>in seconds</span>
+          </h1>
+          <p style={{fontSize:16,color:t.textMuted,lineHeight:1.65,maxWidth:440,margin:"0 auto"}}>
+            Paste any product review below. Our AI analyzes linguistic patterns,
+            repetition, sentiment, and authenticity signals instantly.
+          </p>
+        </div>
+
+        {/* INPUT CARD */}
+        <div style={{background:t.bgCard,border:"1px solid "+t.border,borderRadius:20,padding:"24px",animation:"fadeUp .5s .1s both",marginBottom:20,boxShadow:"0 4px 24px rgba(0,0,0,.06)"}}>
+
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
+            <span style={{fontFamily:DISPLAY,fontSize:12,color:t.textMuted,letterSpacing:"0.08em",textTransform:"uppercase"}}>Review Text</span>
+
+            {/* Dropdown */}
+            <div style={{position:"relative"}}>
+              <button onClick={function(){ setOpen(function(o){ return !o; }); }} style={{background:t.bgBadge,border:"1px solid "+t.border,borderRadius:8,padding:"6px 12px",fontFamily:MONO,fontSize:11,color:t.textMuted,cursor:"pointer",letterSpacing:"0.06em"}}>
+                EXAMPLES ▾
+              </button>
+              {sampleOpen && (
+                <div style={{position:"absolute",right:0,top:"calc(100% + 6px)",background:t.bgCard,border:"1px solid "+t.borderStrong,borderRadius:14,padding:8,zIndex:50,minWidth:240,boxShadow:"0 12px 40px rgba(0,0,0,.3)",animation:"fadeUp .2s ease"}}>
+                  {SAMPLES.map(function(s, i){
+                    return (
+                      <button key={i} onClick={function(){ setReview(s.text); setOpen(false); setResult(null); setError(null); }}
+                        style={{display:"block",width:"100%",textAlign:"left",padding:"9px 13px",borderRadius:9,background:"transparent",border:"none",fontFamily:SANS,fontSize:13,color:t.text,cursor:"pointer"}}
+                        onMouseEnter={function(e){ e.currentTarget.style.background=t.bgBadge; }}
+                        onMouseLeave={function(e){ e.currentTarget.style.background="transparent"; }}>
+                        {s.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <textarea
+            value={review}
+            onChange={function(e){ setReview(e.target.value.slice(0,MAX_CH)); setResult(null); setError(null); }}
+            placeholder="Paste a product review here to analyze its authenticity..."
+            rows={6}
+            style={{width:"100%",resize:"vertical",background:t.bgInput,border:"1px solid "+t.border,borderRadius:12,padding:"14px 16px",fontFamily:SANS,fontSize:15,color:t.text,lineHeight:1.7,transition:"border-color .2s"}}
+            onFocus={function(e){ e.target.style.borderColor=t.accent+"88"; }}
+            onBlur={function(e){ e.target.style.borderColor=t.border; }}
+          />
+
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginTop:14}}>
+            <span style={{fontFamily:MONO,fontSize:11,letterSpacing:"0.06em",color:charsLeft<100?t.amber:t.textDim}}>
+              {charsLeft} chars left
+            </span>
+            <button
+              onClick={handleCheck}
+              disabled={!review.trim()||loading}
+              style={{background:review.trim()&&!loading?t.accent:t.border,color:review.trim()&&!loading?(dark?"#0d1117":"#fff"):t.textDim,border:"none",borderRadius:11,padding:"12px 32px",fontFamily:DISPLAY,fontSize:15,fontWeight:700,letterSpacing:"-0.01em",cursor:review.trim()&&!loading?"pointer":"not-allowed",transition:"all .2s",boxShadow:review.trim()&&!loading?"0 4px 16px "+t.accent+"44":"none"}}>
+              {loading ? "Analyzing..." : "Check Review →"}
+            </button>
+          </div>
+        </div>
+
+        {/* LOADING */}
+        {loading && (
+          <div style={{background:t.bgCard,border:"1px solid "+t.border,borderRadius:20,padding:"8px 24px",animation:"fadeUp .3s ease"}}>
+            <Spinner t={t} />
+          </div>
+        )}
+
+        {/* ERROR */}
+        {error && !loading && (
+          <div style={{background:t.dangerDim,border:"1px solid "+t.danger+"44",borderRadius:14,padding:"16px 20px",fontFamily:SANS,fontSize:14,color:t.danger,animation:"fadeUp .3s ease"}}>
+            ⚠ {error}
+          </div>
+        )}
+
+        {/* RESULT */}
+        {result && !loading && <ResultCard result={result} t={t} />}
+
+        {/* FOOTER */}
+        <div style={{marginTop:56,textAlign:"center",fontFamily:MONO,fontSize:11,color:t.textDim,letterSpacing:"0.06em",lineHeight:2}}>
+          <div>AI FAKE REVIEW DETECTOR · PROTOTYPE v1.0</div>
+          <div>100% in-browser · No data sent to any server</div>
+        </div>
+
+      </main>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(React.createElement(App));
+</script>
+</body>
+</html>
